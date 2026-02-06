@@ -1,13 +1,12 @@
-import { Client, GatewayIntentBits, Partials, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, PermissionFlagsBits, TextChannel } from "discord.js";
+import { Client, GatewayIntentBits, Partials, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, PermissionFlagsBits, TextChannel, REST, Routes, SlashCommandBuilder } from "discord.js";
 import { storage } from "./storage";
 
 // Global client instance
 let client: Client | null = null;
 
-export function setupBot() {
+export async function setupBot() {
   if (client) return client;
 
-  // We need to request the token or check env
   const token = process.env.DISCORD_TOKEN;
   if (!token) {
     console.log("No DISCORD_TOKEN found, bot will not start until token is provided.");
@@ -24,28 +23,62 @@ export function setupBot() {
     partials: [Partials.Channel, Partials.Message, Partials.Reaction],
   });
 
-  client.once("ready", () => {
+  client.once("ready", async () => {
     console.log(`Logged in as ${client?.user?.tag}!`);
+    if (client?.user) {
+      await registerSlashCommands(client.user.id, token);
+    }
   });
 
   client.on("interactionCreate", async (interaction) => {
-    if (!interaction.isButton()) return;
-
-    try {
-      if (interaction.customId === "create_ticket") {
-        await handleCreateTicket(interaction);
-      } else if (interaction.customId === "close_ticket") {
-        await handleCloseTicket(interaction);
-      } else if (interaction.customId === "claim_ticket") {
-        await handleClaimTicket(interaction);
-      }
-    } catch (error) {
-      console.error("Interaction error:", error);
+    if (interaction.isButton()) {
       try {
-        if (!interaction.replied && !interaction.deferred) {
-            await interaction.reply({ content: 'An error occurred while processing your request.', ephemeral: true });
+        if (interaction.customId === "create_ticket") {
+          await handleCreateTicket(interaction);
+        } else if (interaction.customId === "close_ticket") {
+          await handleCloseTicket(interaction);
+        } else if (interaction.customId === "claim_ticket") {
+          await handleClaimTicket(interaction);
         }
-      } catch (e) { /* ignore */ }
+      } catch (error) {
+        console.error("Interaction error:", error);
+      }
+    } else if (interaction.isChatInputCommand()) {
+      const { commandName } = interaction;
+      if (commandName === 'leaderboard') {
+        const stats = await storage.getAllUserStats();
+        const embed = new EmbedBuilder()
+          .setTitle("Leaderboard")
+          .setColor("Blurple")
+          .setDescription(stats.map((s, i) => `${i + 1}. <@${s.userId}> - ${s.points} points`).join("\n") || "No data yet.");
+        await interaction.reply({ embeds: [embed] });
+      } else if (commandName === 'adjust-points') {
+        if (!await checkStaffRole(interaction.member)) return interaction.reply({ content: "Missing permissions.", ephemeral: true });
+        const user = interaction.options.getUser('user');
+        const points = interaction.options.getInteger('points');
+        const action = interaction.options.getString('action');
+        
+        if (!user || points === null || !action) return;
+
+        const current = await storage.getUserStats(user.id);
+        const currentPoints = current?.points || 0;
+        let newPoints = currentPoints;
+
+        if (action === 'add') newPoints += points;
+        else if (action === 'remove') newPoints = Math.max(0, currentPoints - points);
+        else if (action === 'set') newPoints = points;
+
+        await storage.updateUserStats(user.id, { points: newPoints, username: user.username });
+        await interaction.reply({ content: `Updated points for ${user}: ${newPoints}`, ephemeral: true });
+      } else if (commandName === 'deploy') {
+        if (!await checkStaffRole(interaction.member)) return interaction.reply({ content: "Missing permissions.", ephemeral: true });
+        try {
+          await deployMainPanel();
+          await interaction.reply({ content: "Main panel deployed!", ephemeral: true });
+        } catch (e: any) {
+          await interaction.reply({ content: `Failed: ${e.message}`, ephemeral: true });
+        }
+      }
     }
   });
 
@@ -61,13 +94,9 @@ export function setupBot() {
     const command = args.shift()?.toLowerCase();
 
     if (command === "claim") {
-       // Check permissions
        if (!await checkStaffRole(message.member)) return;
-       // We need to map message to interaction-like handling or just reuse logic
-       // For simplicity, let's implement basic logic here or reuse
        const ticket = await storage.getTicketByChannelId(message.channelId);
        if (!ticket || ticket.status === 'closed') return message.reply("This is not an open ticket channel.");
-       
        if (ticket.status === 'claimed') return message.reply(`Already claimed by <@${ticket.claimedById}>`);
 
        await storage.updateTicket(ticket.id, { 
@@ -75,13 +104,12 @@ export function setupBot() {
            claimedById: message.author.id 
        });
 
-       // Update stats
+       const stats = await storage.getUserStats(message.author.id);
        await storage.updateUserStats(message.author.id, {
            username: message.author.username,
-           ticketsHandled: (await storage.getUserStats(message.author.id))?.ticketsHandled || 0 + 1
+           ticketsHandled: (stats?.ticketsHandled || 0) + 1
        });
 
-       // Send claimed embed
        const embed = new EmbedBuilder()
          .setTitle("Ticket Claimed")
          .setDescription(`This ticket has been claimed by ${message.author}.`)
@@ -91,8 +119,6 @@ export function setupBot() {
 
     } else if (command === "close") {
        if (!await checkStaffRole(message.member)) return;
-       // Trigger close logic
-       // Ideally reuse the handleCloseTicket logic but adapted for message
        const ticket = await storage.getTicketByChannelId(message.channelId);
        if (!ticket || ticket.status === 'closed') return;
 
@@ -101,10 +127,15 @@ export function setupBot() {
            closedAt: new Date() 
        });
        
-       // Add point to creator and claimer if applicable
-       // ... logic for points ...
+       const creatorStats = await storage.getUserStats(ticket.creatorId);
+       await storage.updateUserStats(ticket.creatorId, { points: (creatorStats?.points || 0) + 1 });
+       
+       if (ticket.claimedById) {
+           const claimerStats = await storage.getUserStats(ticket.claimedById);
+           await storage.updateUserStats(ticket.claimedById, { points: (claimerStats?.points || 0) + 1 });
+       }
 
-       await message.channel.send("Ticket closing in 5 seconds...");
+       await message.channel.send("Ticket closed. Deleting in 5 seconds...");
        setTimeout(() => {
            if (message.channel.type === ChannelType.GuildText) {
              message.channel.delete().catch(() => {});
@@ -115,6 +146,30 @@ export function setupBot() {
 
   client.login(token).catch(err => console.error("Login failed:", err));
   return client;
+}
+
+async function registerSlashCommands(clientId: string, token: string) {
+  const commands = [
+    new SlashCommandBuilder().setName('leaderboard').setDescription('Show top points'),
+    new SlashCommandBuilder().setName('deploy').setDescription('Deploy the main ticket panel'),
+    new SlashCommandBuilder().setName('adjust-points').setDescription('Adjust user points')
+      .addUserOption(opt => opt.setName('user').setDescription('Target user').setRequired(true))
+      .addStringOption(opt => opt.setName('action').setDescription('Action to perform').setRequired(true).addChoices(
+        { name: 'Add', value: 'add' },
+        { name: 'Remove', value: 'remove' },
+        { name: 'Set', value: 'set' }
+      ))
+      .addIntegerOption(opt => opt.setName('points').setDescription('Points amount').setRequired(true)),
+  ].map(command => command.toJSON());
+
+  const rest = new REST({ version: '10' }).setToken(token);
+  try {
+    console.log('Started refreshing application (/) commands.');
+    await rest.put(Routes.applicationCommands(clientId), { body: commands });
+    console.log('Successfully reloaded application (/) commands.');
+  } catch (error) {
+    console.error(error);
+  }
 }
 
 // Helpers
@@ -131,13 +186,11 @@ async function handleCreateTicket(interaction: any) {
   const config = await storage.getBotConfig();
   const insideSettings = await storage.getPanelSettings('inside');
   
-  // Check for existing open ticket?
   const existing = await storage.getUserOpenTicket(interaction.user.id);
   if (existing) return interaction.editReply(`You already have an open ticket: <#${existing.channelId}>`);
 
   if (!interaction.guild) return;
 
-  // Create Channel
   const categoryId = config.ticketCategoryId;
   
   const channel = await interaction.guild.channels.create({
@@ -153,28 +206,24 @@ async function handleCreateTicket(interaction: any) {
         id: interaction.user.id,
         allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages],
       },
-      // Add staff roles
       ...(config.chefRoleIds || []).map((id: string) => ({ id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages] })),
       ...(config.helperRoleIds || []).map((id: string) => ({ id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages] })),
       ...(config.adminRoleIds || []).map((id: string) => ({ id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages] })),
     ],
   });
 
-  // Save to DB
   const ticket = await storage.createTicket({
       channelId: channel.id,
       creatorId: interaction.user.id,
       status: 'open'
   });
 
-  // Update Stats (Ticket Created)
   const stats = await storage.getUserStats(interaction.user.id);
   await storage.updateUserStats(interaction.user.id, {
       ticketsCreated: (stats?.ticketsCreated || 0) + 1,
       username: interaction.user.username
   });
 
-  // Send Inside Embed
   const embed = new EmbedBuilder()
     .setTitle(insideSettings?.title || "Welcome")
     .setDescription((insideSettings?.description || "Support will be with you shortly.")
@@ -191,7 +240,6 @@ async function handleCreateTicket(interaction: any) {
       new ButtonBuilder().setCustomId('close_ticket').setLabel('Close').setStyle(ButtonStyle.Danger).setEmoji('🔒')
   );
 
-  // Mentions
   let content = `${interaction.user}`;
   const mentionRoles = insideSettings?.mentionRoleIds || [];
   if (mentionRoles.length > 0) {
@@ -199,7 +247,6 @@ async function handleCreateTicket(interaction: any) {
   }
 
   await channel.send({ content, embeds: [embed], components: [row] });
-
   await interaction.editReply(`Ticket created: ${channel}`);
 }
 
@@ -212,7 +259,6 @@ async function handleClaimTicket(interaction: any) {
 
     await storage.updateTicket(ticket.id, { status: 'claimed', claimedById: interaction.user.id });
 
-    // Update stats
     const stats = await storage.getUserStats(interaction.user.id);
     await storage.updateUserStats(interaction.user.id, {
         ticketsHandled: (stats?.ticketsHandled || 0) + 1,
@@ -235,28 +281,19 @@ async function handleCloseTicket(interaction: any) {
 
     await storage.updateTicket(ticket.id, { status: 'closed', closedAt: new Date() });
 
-    // Points Logic
-    // 1. Creator gets 1 point
     const creatorStats = await storage.getUserStats(ticket.creatorId);
     await storage.updateUserStats(ticket.creatorId, { points: (creatorStats?.points || 0) + 1 });
     
-    // 2. Claimer gets 1 point (if claimed)
     if (ticket.claimedById) {
         const claimerStats = await storage.getUserStats(ticket.claimedById);
         await storage.updateUserStats(ticket.claimedById, { points: (claimerStats?.points || 0) + 1 });
     }
 
-    // Role Rewards Check
     await checkAndAwardRoles(interaction.guild, ticket.creatorId);
     if (ticket.claimedById) await checkAndAwardRoles(interaction.guild, ticket.claimedById);
 
-
     await interaction.reply("Ticket Closed. Deleting in 5 seconds...");
     
-    // Log Transcript (Placeholder)
-    // const config = await storage.getBotConfig();
-    // if (config.transcriptsEnabled && config.transcriptChannelId) { ... }
-
     setTimeout(() => {
         interaction.channel?.delete().catch(() => {});
     }, 5000);
@@ -296,7 +333,6 @@ export async function deployMainPanel() {
     if (settings.thumbnailUrl) embed.setThumbnail(settings.thumbnailUrl);
     if (settings.footerText) embed.setFooter({ text: settings.footerText, iconURL: settings.footerIconUrl || undefined });
 
-    // Button Style Mapping
     let style = ButtonStyle.Primary;
     if (settings.buttonStyle === 'Secondary') style = ButtonStyle.Secondary;
     else if (settings.buttonStyle === 'Success') style = ButtonStyle.Success;
