@@ -5,12 +5,18 @@ import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/not-found";
 
+import GeneralSettings from "@/pages/GeneralSettings";
+import PanelEditor from "@/pages/PanelEditor";
+import Leaderboard from "@/pages/Leaderboard";
+import RoleRewards from "@/pages/RoleRewards";
+
 function Router() {
   return (
     <Switch>
-      {/* Add pages below */}
-      {/* <Route path="/" component={Home}/> */}
-      {/* Fallback to 404 */}
+      <Route path="/" component={GeneralSettings} />
+      <Route path="/panels" component={PanelEditor} />
+      <Route path="/leaderboard" component={Leaderboard} />
+      <Route path="/rewards" component={RoleRewards} />
       <Route component={NotFound} />
     </Switch>
   );
