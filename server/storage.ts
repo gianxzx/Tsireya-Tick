@@ -114,18 +114,17 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getAllUserStats(sort?: string, limit: number = 50): Promise<UserStats[]> {
-    let query = db.select().from(userStats);
+    const statsList = await db.select().from(userStats);
     
     if (sort === 'ticketsCreated') {
-      query = query.orderBy(desc(userStats.ticketsCreated));
+      statsList.sort((a, b) => (b.ticketsCreated || 0) - (a.ticketsCreated || 0));
     } else if (sort === 'ticketsHandled') {
-      query = query.orderBy(desc(userStats.ticketsHandled));
+      statsList.sort((a, b) => (b.ticketsHandled || 0) - (a.ticketsHandled || 0));
     } else {
-      // Default to points
-      query = query.orderBy(desc(userStats.points));
+      statsList.sort((a, b) => (b.points || 0) - (a.points || 0));
     }
     
-    return await query.limit(limit);
+    return statsList.slice(0, limit);
   }
 
   async updateUserStats(userId: string, updates: Partial<InsertUserStats>): Promise<UserStats> {

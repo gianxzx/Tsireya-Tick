@@ -3,7 +3,7 @@ import type { Server } from "http";
 import { storage } from "./storage";
 import { api } from "@shared/routes";
 import { z } from "zod";
-import { setupBot } from "./bot";
+import { setupBot } from "./bot.js";
 
 export async function registerRoutes(
   httpServer: Server,
@@ -32,17 +32,16 @@ export async function registerRoutes(
 
   // Panel Routes
   app.get(api.panels.get.path, async (req, res) => {
-    const type = req.params.type;
+    const type = req.params.type as string;
     const settings = await storage.getPanelSettings(type);
     if (!settings) {
-      // Return defaults if not found, or 404. Let's return defaults to be helpful for frontend
       return res.status(404).json({ message: 'Panel settings not found' });
     }
     res.json(settings);
   });
 
   app.post(api.panels.update.path, async (req, res) => {
-    const type = req.params.type;
+    const type = req.params.type as string;
     try {
       const input = api.panels.update.input.parse(req.body);
       const settings = await storage.updatePanelSettings(type, input);
@@ -56,12 +55,11 @@ export async function registerRoutes(
   });
 
   app.post(api.panels.deploy.path, async (req, res) => {
-    const type = req.params.type;
-    // In a real implementation, this would trigger the bot to send the message
-    // For now we just acknowledge. The bot.ts file will export a function we can call here.
+    const type = req.params.type as string;
     try {
       if (type === 'main') {
-        const success = await import('./bot').then(m => m.deployMainPanel());
+        const { deployMainPanel } = await import('./bot.js');
+        const success = await deployMainPanel();
         if (success) {
             res.json({ success: true, message: 'Panel deployed successfully' });
         } else {
@@ -84,7 +82,7 @@ export async function registerRoutes(
   });
 
   app.post(api.stats.update.path, async (req, res) => {
-    const userId = req.params.userId;
+    const userId = req.params.userId as string;
     try {
       const input = api.stats.update.input.parse(req.body);
       
@@ -114,7 +112,7 @@ export async function registerRoutes(
   });
 
   app.delete(api.stats.delete.path, async (req, res) => {
-    await storage.deleteUserStats(req.params.userId);
+    await storage.deleteUserStats(req.params.userId as string);
     res.status(204).send();
   });
 

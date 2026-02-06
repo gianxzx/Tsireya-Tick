@@ -307,7 +307,7 @@ async function checkAndAwardRoles(guild: any, userId: string) {
     if (!member) return;
 
     for (const reward of rewards) {
-        if (stats.points >= reward.pointsRequired) {
+        if ((stats.points ?? 0) >= reward.pointsRequired) {
              if (!member.roles.cache.has(reward.roleId)) {
                  await member.roles.add(reward.roleId).catch(() => console.log(`Failed to add role ${reward.roleId} to ${userId}`));
              }

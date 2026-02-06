@@ -24,6 +24,13 @@ export const errorSchemas = {
   }),
 };
 
+export type BotConfig = typeof botConfig.$inferSelect;
+export type InsertBotConfig = z.infer<typeof insertBotConfigSchema>;
+export type PanelSettings = typeof panelSettings.$inferSelect;
+export type InsertPanelSettings = z.infer<typeof insertPanelSettingsSchema>;
+export type RoleReward = typeof roleRewards.$inferSelect;
+export type InsertRoleReward = z.infer<typeof insertRoleRewardSchema>;
+
 export const api = {
   // Bot Configuration
   config: {
